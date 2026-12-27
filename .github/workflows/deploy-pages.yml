@@ -1,0 +1,205 @@
+# Deploy the Warzone 2100 Web Edition to GitHub Pages.
+#
+# Added in this fork (fengqiuming/warzone2100). The build steps mirror
+# upstream's .github/workflows/CI_emscripten.yml (wasm32, Release);
+# upstream publishes to play.wz2100.net over SSH, this workflow instead
+# publishes the same packaged web build to GitHub Pages.
+#
+# GitHub Pages cannot set COOP/COEP response headers, which the
+# pthread (SharedArrayBuffer) build requires for cross-origin
+# isolation. The "Prepare Pages site" step therefore injects a small
+# service-worker shim that adds those headers client-side and reloads
+# the page once so it becomes cross-origin isolated.
+#
+# Run manually from the Actions tab ("Run workflow") after syncing
+# this fork with upstream.
+
+name: Deploy Web Edition to GitHub Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  BUILD_TYPE: Release
+  EMSDK_VERSION: 7.0.0
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+
+jobs:
+  build:
+    name: 'Build (wasm32)'
+    runs-on: ubuntu-latest
+    env:
+      WZ_WASM_ARCH: 'wasm32'
+      VCPKG_DEFAULT_HOST_TRIPLET: 'x64-linux'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          path: 'src'
+      - name: Configure Repo Checkout
+        id: checkout-config
+        working-directory: ./src
+        env:
+          WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          . .ci/githubactions/checkout_config.sh
+      - name: Prepare Git Repo for autorevision
+        working-directory: '${{ github.workspace }}/src'
+        run: cmake -P .ci/githubactions/prepare_git_repo.cmake
+      - name: Init Git Submodules
+        working-directory: '${{ github.workspace }}/src'
+        run: git submodule update --init --recursive
+      - name: Prep Directories
+        run: |
+          mkdir -p "${{ github.workspace }}/build"
+          mkdir -p "${{ github.workspace }}/installed"
+          mkdir -p "${{ github.workspace }}/output"
+      - name: Compute build variables
+        run: |
+          echo "WZ_DISTRIBUTOR=fengqiuming.github.io" >> $GITHUB_ENV
+          echo "WZ_BUILD_DESC=web_${WZ_WASM_ARCH}" >> $GITHUB_ENV
+      - name: Prep Build Environment
+        run: |
+          sudo apt-get -u update
+          DEBIAN_FRONTEND=noninteractive sudo apt-get -y install cmake git zip unzip gettext asciidoctor autoconf autoconf-archive automake libtool
+      - uses: actions/setup-node@v6
+        with:
+          package-manager-cache: false
+      - name: Install workbox-cli
+        run: npm install --ignore-scripts workbox-cli --global
+      - name: Install EMSDK
+        id: emsdk
+        run: |
+          git clone https://github.com/emscripten-core/emsdk.git
+          cd emsdk
+          ./emsdk install ${EMSDK_VERSION}
+          ./emsdk activate ${EMSDK_VERSION}
+          echo "CI_EMSDK_ENV_SCRIPT_PATH=$(pwd)/emsdk_env.sh" >> $GITHUB_OUTPUT
+          echo "CI_EMSDK_ENV_SCRIPT_PATH=$(pwd)/emsdk_env.sh" >> $GITHUB_ENV
+      - name: CMake Configure
+        working-directory: '${{ github.workspace }}/build'
+        env:
+          WZ_INSTALL_DIR: '${{ github.workspace }}/installed'
+        run: |
+          git clone https://github.com/microsoft/vcpkg.git vcpkg
+          source "${CI_EMSDK_ENV_SCRIPT_PATH}"
+          echo "::add-matcher::${GITHUB_WORKSPACE}/src/.ci/githubactions/pattern_matchers/cmake.json"
+          cmake -DCMAKE_BUILD_TYPE=${BUILD_TYPE} -DWZ_ENABLE_WARNINGS:BOOL=ON -DWZ_DISTRIBUTOR:STRING="${WZ_DISTRIBUTOR}" "-DCMAKE_TOOLCHAIN_FILE=vcpkg/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_TARGET_TRIPLET=${WZ_WASM_ARCH}-emscripten" "-DCMAKE_INSTALL_PREFIX:PATH=${WZ_INSTALL_DIR}" "${{ github.workspace }}/src"
+          echo "::remove-matcher owner=cmake::"
+      - name: CMake Build
+        working-directory: '${{ github.workspace }}/build'
+        run: |
+          source "${CI_EMSDK_ENV_SCRIPT_PATH}"
+          echo "::add-matcher::${GITHUB_WORKSPACE}/src/.ci/githubactions/pattern_matchers/clang.json"
+          cmake --build . --config ${BUILD_TYPE} --target install
+          echo "::remove-matcher owner=clang::"
+      - name: Package Archive
+        working-directory: '${{ github.workspace }}/build'
+        env:
+          OUTPUT_DIR: "${{ github.workspace }}/output"
+        run: |
+          cpack --config "./CPackConfig.cmake" -G ZIP -D CPACK_PACKAGE_FILE_NAME="warzone2100_archive" -D CPACK_INCLUDE_TOPLEVEL_DIRECTORY=OFF -D CPACK_ARCHIVE_COMPONENT_INSTALL=ON -D CPACK_COMPONENTS_GROUPING=ALL_COMPONENTS_IN_ONE
+          OUTPUT_FILE_NAME="warzone2100_${WZ_BUILD_DESC}_archive.zip"
+          mv "./warzone2100_archive.zip" "${OUTPUT_DIR}/${OUTPUT_FILE_NAME}"
+          echo "Generated .zip: \"${OUTPUT_FILE_NAME}\""
+          echo "  -> Size (bytes): $(stat -c %s \"${OUTPUT_DIR}/${OUTPUT_FILE_NAME}\")"
+          echo "WZ_FULL_OUTPUT_ZIP_PATH=${OUTPUT_DIR}/${OUTPUT_FILE_NAME}" >> $GITHUB_ENV
+      - name: Prepare Pages site
+        run: |
+          mkdir -p "${{ github.workspace }}/site"
+          unzip -o "${WZ_FULL_OUTPUT_ZIP_PATH}" -d "${{ github.workspace }}/site"
+          cd "${{ github.workspace }}/site"
+          ls -al
+          du -sh .
+          # GitHub Pages: do not run Jekyll over the built site
+          touch .nojekyll
+          python3 - <<'PYEOF'
+          import pathlib
+
+          site = pathlib.Path(".")
+          index = site / "index.html"
+          html = index.read_text(encoding="utf-8")
+
+          # Register the (patched) service worker early and reload once
+          # so the page becomes cross-origin isolated, which the
+          # pthread build needs for SharedArrayBuffer.
+          shim = """<script>
+          // GitHub Pages COOP/COEP shim (added by deploy-pages workflow)
+          if (!window.crossOriginIsolated && "serviceWorker" in navigator) {
+            navigator.serviceWorker.register("service-worker.js").then(function (reg) {
+              if (!sessionStorage.getItem("wz-coi-reloaded")) {
+                sessionStorage.setItem("wz-coi-reloaded", "1");
+                if (reg.active && !navigator.serviceWorker.controller) {
+                  window.location.reload();
+                } else {
+                  navigator.serviceWorker.addEventListener("controllerchange", function () {
+                    window.location.reload();
+                  });
+                }
+              }
+            }).catch(function (err) { console.error("COI service worker failed:", err); });
+          }
+          </script>
+          """
+          if "wz-coi-reloaded" not in html:
+              html = html.replace("<head>", "<head>\n" + shim, 1)
+              index.write_text(html, encoding="utf-8")
+              print("Injected COI registration shim into index.html")
+
+          # Prepend a fetch handler that adds COOP/COEP/CORP headers to
+          # same-origin responses. Cross-origin requests (CDN, streamed
+          # videos) are left to the original workbox handler.
+          sw = site / "service-worker.js"
+          coi = """// GitHub Pages COOP/COEP shim (added by deploy-pages workflow)
+          self.addEventListener("install", function () { self.skipWaiting(); });
+          self.addEventListener("activate", function (event) { event.waitUntil(self.clients.claim()); });
+          self.addEventListener("fetch", function (event) {
+            var url = new URL(event.request.url);
+            if (url.origin !== self.location.origin) { return; }
+            event.respondWith((async function () {
+              var response = await fetch(event.request);
+              if (response.status === 0 || response.status === 206) { return response; }
+              var headers = new Headers(response.headers);
+              headers.set("Cross-Origin-Opener-Policy", "same-origin");
+              headers.set("Cross-Origin-Embedder-Policy", "require-corp");
+              headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+              return new Response(response.body, {
+                status: response.status,
+                statusText: response.statusText,
+                headers: headers
+              });
+            })());
+          });
+          """
+          original = sw.read_text(encoding="utf-8") if sw.exists() else ""
+          if "COOP/COEP shim" not in original:
+              sw.write_text(coi + original, encoding="utf-8")
+              print("Prepended COI fetch handler to service-worker.js")
+          PYEOF
+          ls -al
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '${{ github.workspace }}/site'
+
+  deploy:
+    name: 'Deploy to GitHub Pages'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
