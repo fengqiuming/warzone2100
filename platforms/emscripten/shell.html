@@ -389,7 +389,7 @@
     <p class="lead">
       <button type="button" class="btn btn-lg btn-primary fw-bold btn-wz-start-game" id="start-button" onclick="startGame()">Play Now</button>
     </p>
-    <p class="mb-0 text-white" style="--bs-text-opacity: .4;">If this is your first time, this will download approximately 60MiB of data.</p>
+    <p class="mb-0 text-white" style="--bs-text-opacity: .4;">If this is your first time, this will download approximately 90MiB of data.</p>
     <p class="pb-2 text-white small" style="--bs-text-opacity: .5;">Plays Best With: <svg class="bi me-1"><use href="#bi-mouse2"></use></svg><svg class="bi me-1"><use href="#bi-keyboard"></use></svg>Mouse &amp; Keyboard<span class="px-2">|</span><a class="options-link" onclick="wz_open_options_modal();" href="#"><svg class="bi me-1"><use href="#bi-gear"></use></svg>View Options</a></p>
   </main>
   
@@ -530,7 +530,7 @@
                 <div id="flush-advancedOptions" class="accordion-collapse collapse" data-bs-parent="#optionsAccordion">
                   <div class="accordion-body">
                     <form class="mb-3 small" id="debug-flags-form">
-                      <label for="optional-data-form" class="form-label">Debug Log Options:</label>
+                      <span class="form-label d-block">Debug Log Options:</span>
                       <div class="form-check">
                         <input class="form-check-input" type="checkbox" value="" id="launchOption_DebugWarning">
                         <label class="form-check-label" for="launchOption_DebugWarning">
@@ -581,20 +581,20 @@
                       <div class="storage-persistence-loading">
                         <div class="mb-5 text-secondary">
                           <div class="spinner-border me-2" style="width:1em; height:1em;" role="status"></div>
-                          <label>Checking storage status ...</label>
+                          <span>Checking storage status ...</span>
                         </div>
                       </div>
                       <div class="storage-persistence-enabled">
                         <p class="mb-1">
                           <svg class="bi me-1"><use href="#bi-check-circle"></use></svg>
-                          <label>Storage Persistence: Enabled</label>
+                          <span>Storage Persistence: Enabled</span>
                         </p>
                         <span class="text-secondary">Game configuration and savegames should be persisted, but manually clearing browser cache can still remove them.</span>
                       </div>
                       <div class="storage-persistence-disabled">
                         <p class="mb-1">
                           <svg class="bi me-1"><use href="#bi-info-circle"></use></svg>
-                          <label>Storage Persistence: Not Enabled</label>
+                          <span>Storage Persistence: Not Enabled</span>
                         </p>
                         <span class="text-secondary">Game configuration and savegames may be automatically cleared by the browser.</span>
                       </div>
